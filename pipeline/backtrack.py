@@ -7,9 +7,10 @@ Backtrack clip pipeline: turn your own song files into short, vocals-only hook c
                     ──cut───────▶  web/clips/<pack>/<id>.m4a + web/clips/manifest.json
 
 Usage:
+    python pipeline/backtrack.py import ~/Music/x   # match your audio files to the song list (no renaming)
     python pipeline/backtrack.py status            # what's missing for each catalog song
     python pipeline/backtrack.py separate [--engine demucs|roformer]
-    python pipeline/backtrack.py hooks   [--whisper-model medium] [--redo]
+    python pipeline/backtrack.py hooks   [--whisper-model large-v3-turbo] [--redo]
     python pipeline/backtrack.py cut
     python pipeline/backtrack.py all               # separate + hooks + cut
     python pipeline/backtrack.py serve             # play the game + fix hooks in the curation page
@@ -74,7 +75,9 @@ class Song:
 
     @property
     def vocals(self) -> Path:
-        return VOCALS_DIR / f"{self.id}.wav"
+        """Vocal stem: mono FLAC (small); older .wav stems still work."""
+        wav = VOCALS_DIR / f"{self.id}.wav"
+        return wav if wav.exists() else VOCALS_DIR / f"{self.id}.flac"
 
     @property
     def clip(self) -> Path:
@@ -152,8 +155,16 @@ def cmd_separate(args) -> None:
         out = WORK / "sep" / s.id
         out.mkdir(parents=True, exist_ok=True)
         if args.engine == "demucs":
-            # htdemucs_ft: Demucs v4 fine-tuned; best Demucs vocals. --two-stems keeps only vocals/no_vocals.
-            run([sys.executable, "-m", "demucs", "--two-stems", "vocals", "-n", args.model or "htdemucs_ft",
+            # htdemucs: fast single model. htdemucs_ft (--model htdemucs_ft) is a bit cleaner but ~4x slower.
+            # --two-stems keeps only vocals/no_vocals. Uses the Mac GPU (mps) when available.
+            dev = []
+            try:
+                import torch
+                if torch.backends.mps.is_available():
+                    dev = ["-d", "mps"]
+            except ImportError:
+                pass
+            run([sys.executable, "-m", "demucs", "--two-stems", "vocals", "-n", args.model or "htdemucs", *dev,
                  "-o", out, s.source])
             found = list(out.rglob("vocals.wav"))
         else:
@@ -165,7 +176,11 @@ def cmd_separate(args) -> None:
         if not found:
             print("  ! no vocal stem produced, skipping")
             continue
-        shutil.move(str(found[0]), s.vocals)
+        # Mono FLAC: ~12 MB per song instead of ~40 MB of stereo WAV, and still exact for cutting.
+        dst = VOCALS_DIR / f"{s.id}.flac"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(found[0]), "-ac", "1",
+                        "-c:a", "flac", str(dst)], check=True)
+        (VOCALS_DIR / f"{s.id}.wav").unlink(missing_ok=True)
         shutil.rmtree(out, ignore_errors=True)
         print(f"  → {s.vocals.relative_to(ROOT)}")
 
@@ -180,27 +195,47 @@ def norm_word(w: str) -> str:
     return re.sub(r"[^\w']+", "", w)
 
 
-def transcribe_words(path: Path, lang: str, model_name: str) -> list[tuple[float, float, str]]:
-    """Word-level timestamps for the vocal stem, using faster-whisper."""
-    from faster_whisper import WhisperModel  # pip install faster-whisper
-
-    model = transcribe_words._cache.get(model_name)
-    if model is None:
-        model = WhisperModel(model_name, device="auto", compute_type="auto")  # CPU on Mac; fine for this
-        transcribe_words._cache[model_name] = model
-    # Decode with ffmpeg ourselves (16 kHz mono float) — avoids PyAV version clashes inside faster-whisper.
+def _load_16k(path: Path):
     import numpy as np
     pcm = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-ac", "1", "-ar", "16000",
                           "-f", "f32le", "-"], check=True, capture_output=True).stdout
-    audio = np.frombuffer(pcm, dtype=np.float32)
-    segments, _ = model.transcribe(audio, language=lang, word_timestamps=True, vad_filter=True,
-                                   condition_on_previous_text=False)
+    return np.frombuffer(pcm, dtype=np.float32).copy()
+
+
+def whisper_backend() -> str | None:
+    """mlx-whisper (Apple Silicon GPU) if installed, else faster-whisper, else None."""
+    for mod in ("mlx_whisper", "faster_whisper"):
+        try:
+            __import__(mod)
+            return mod
+        except ImportError:
+            pass
+    return None
+
+
+def transcribe_words(path: Path, lang: str, model_name: str) -> list[tuple[float, float, str]]:
+    """Word-level timestamps for the vocal stem. Only the timings are kept; the words are never saved."""
+    audio = _load_16k(path)  # decode with ffmpeg ourselves: avoids decoder version clashes in either backend
     words = []
-    for seg in segments:
-        for w in seg.words or []:
-            n = norm_word(w.word)
-            if n:
-                words.append((float(w.start), float(w.end), n))
+    if whisper_backend() == "mlx_whisper":
+        import mlx_whisper
+        repo = model_name if "/" in model_name else f"mlx-community/whisper-{model_name}"
+        res = mlx_whisper.transcribe(audio, path_or_hf_repo=repo, language=lang, word_timestamps=True,
+                                     condition_on_previous_text=False, verbose=None)
+        raw = [(w["start"], w["end"], w["word"]) for seg in res.get("segments", []) for w in seg.get("words", [])]
+    else:
+        from faster_whisper import WhisperModel
+        model = transcribe_words._cache.get(model_name)
+        if model is None:
+            model = WhisperModel(model_name, device="auto", compute_type="auto")
+            transcribe_words._cache[model_name] = model
+        segments, _ = model.transcribe(audio, language=lang, word_timestamps=True, vad_filter=True,
+                                       condition_on_previous_text=False)
+        raw = [(w.start, w.end, w.word) for seg in segments for w in (seg.words or [])]
+    for start, end, text in raw:
+        n = norm_word(text)
+        if n:
+            words.append((float(start), float(end), n))
     return words
 
 
@@ -334,12 +369,9 @@ def make_rms_at(path: Path):
 def cmd_hooks(args) -> None:
     hooks = load_hooks()
     songs = select(load_catalog(), args.only)
-    try:
-        import faster_whisper  # noqa: F401
-        have_whisper = not args.no_whisper
-    except ImportError:
-        have_whisper = False
-        print("faster-whisper not installed → using audio-only chorus detection (less precise).")
+    have_whisper = whisper_backend() is not None and not args.no_whisper
+    if whisper_backend() is None:
+        print("No Whisper installed → using audio-only chorus detection (less precise).")
     for s in songs:
         if s.start is not None and s.end is not None:
             hooks[s.id] = {"start": s.start, "end": s.end, "method": "catalog", "locked": True}
@@ -412,6 +444,85 @@ def cmd_cut(args) -> None:
             print(f"✂ {s.clip.relative_to(ROOT)}")
     m = write_manifest(all_songs, hooks)
     print("Manifest: " + ", ".join(f"{p['name']}: {len(p['songs'])}" for p in m["packs"]))
+
+
+def _tags(path: Path) -> tuple[str, str]:
+    """(artist, title) from the file's tags, falling back to an 'Artist - Title' file name."""
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags=artist,title",
+                              "-of", "json", str(path)], capture_output=True, text=True, check=True).stdout
+        tags = {k.lower(): v for k, v in json.loads(out).get("format", {}).get("tags", {}).items()}
+    except Exception:
+        tags = {}
+    stem = re.sub(r"^\d+[\s.\-_]+", "", path.stem)  # drop track numbers like "03 - "
+    fa, ft = (stem.split(" - ", 1) + [""])[:2] if " - " in stem else ("", stem)
+    return tags.get("artist") or fa, tags.get("title") or ft
+
+
+def _key(text: str) -> str:
+    text = unicodedata.normalize("NFKD", text).lower()
+    text = re.sub(r"\(.*?\)|\[.*?\]|feat\..*|ft\..*|official|audio|video|lyrics?|remaster(ed)?", " ", text)
+    return " ".join(re.findall(r"\w+", text))
+
+
+def cmd_import(args) -> None:
+    """Match audio files in a folder to catalog songs and link them into songs/ under the right name."""
+    import difflib
+
+    src = Path(args.folder).expanduser()
+    files = sorted(p for p in src.rglob("*") if p.suffix.lower() in AUDIO_EXTS)
+    if not files:
+        sys.exit(f"No audio files found in {src}")
+    catalog = [s for s in load_catalog() if s.pack != "demo"]
+    SONGS_DIR.mkdir(exist_ok=True)
+    taken = {s.id for s in catalog if s.source}
+    linked = {p.resolve() for p in SONGS_DIR.iterdir() if p.is_symlink()}
+    unmatched = []
+    for f in files:
+        if f.resolve() in linked:
+            continue  # imported on an earlier run
+        artist, title = _tags(f)
+        title = re.sub(r"\s*[\(\[][^\)\]]*(official|audio|video|lyric|remaster|hq|hd)[^\)\]]*[\)\]]", "", title, flags=re.I).strip()
+        best, score = None, 0.0
+        for s in catalog:
+            t = difflib.SequenceMatcher(None, _key(title), _key(s.title)).ratio()
+            a = difflib.SequenceMatcher(None, _key(artist), _key(s.artist)).ratio() if artist else 0.5
+            sc = 0.7 * t + 0.3 * a
+            if sc > score:
+                best, score = s, sc
+        if best and score >= 0.72 and best.id not in taken:
+            link = SONGS_DIR / f"{best.id}{f.suffix.lower()}"
+            link.unlink(missing_ok=True)
+            link.symlink_to(f.resolve())  # a link, not a copy: saves disk space
+            taken.add(best.id)
+            print(f"  ✓ {f.name}  →  {best.artist} – {best.title}")
+        else:
+            unmatched.append((f, artist, title))
+    if unmatched and args.add_to:
+        path = CATALOG_DIR / f"{args.add_to}.csv"
+        prefix = "g" if args.add_to == "global" else "p"
+        existing = {s.id for s in load_catalog()}
+        n = sum(1 for s in load_catalog() if s.pack == args.add_to)
+        with path.open("a", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            for f, artist, title in unmatched:
+                n += 1
+                slug = re.sub(r"[^a-z0-9]+", "-", unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode().lower()).strip("-")[:30]
+                sid = f"{prefix}{n:03d}-{slug or 'song'}"
+                while sid in existing:
+                    n += 1
+                    sid = f"{prefix}{n:03d}-{slug or 'song'}"
+                existing.add(sid)
+                w.writerow([sid, args.add_to, title or f.stem, artist or "Unknown", "", ""])
+                (SONGS_DIR / f"{sid}{f.suffix.lower()}").symlink_to(f.resolve())
+                print(f"  + {f.name}  →  added to {args.add_to} as “{title or f.stem}”")
+        unmatched = []
+    if unmatched:
+        print(f"\n{len(unmatched)} file(s) didn't match a song on the list:")
+        for f, artist, title in unmatched:
+            print(f"  ? {f.name}   (tags: {artist or '-'} / {title or '-'})")
+        print("Re-run with --add-to persian (or global) to add them as new songs.")
+    print(f"\nNext: ./bt all   then   ./bt pack")
 
 
 def cmd_pack(args) -> None:
@@ -501,7 +612,7 @@ def cmd_serve(args) -> None:
                 hooks = load_hooks()
                 return self._json(200, [
                     {"id": s.id, "pack": s.pack, "title": s.title, "artist": s.artist,
-                     "vocals": f"/work/vocals/{s.id}.wav" if s.vocals.exists() else None,
+                     "vocals": f"/work/vocals/{s.vocals.name}" if s.vocals.exists() else None,
                      "hook": hooks.get(s.id)} for s in catalog.values() if s.vocals.exists()])
             return super().do_GET()
 
@@ -546,9 +657,13 @@ def main() -> None:
         p = common(sub.add_parser(name))
         p.add_argument("--engine", choices=["demucs", "roformer"], default="demucs")
         p.add_argument("--model", help="override the separation model name")
-        p.add_argument("--whisper-model", default="medium", help="faster-whisper model (large-v3 is best for Persian)")
+        p.add_argument("--whisper-model", default="large-v3-turbo", help="Whisper model (good for English and Persian)")
         p.add_argument("--no-whisper", action="store_true", help="use audio-only chorus detection")
         p.set_defaults(fn=fn)
+    p = sub.add_parser("import", help="match a folder of audio files to the song list")
+    p.add_argument("folder")
+    p.add_argument("--add-to", choices=["global", "persian"], help="add unmatched files to this pack")
+    p.set_defaults(fn=cmd_import)
     p = sub.add_parser("pack", help="bundle clips into backtrack-songs.zip for phones")
     p.add_argument("--out", help="output path (default: backtrack-songs.zip)")
     p.set_defaults(fn=cmd_pack)

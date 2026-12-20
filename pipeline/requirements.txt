@@ -1,9 +1,13 @@
-# Vocal separation (pick one; demucs is the easy default)
+# Install into a venv:  python3 -m venv ~/.venvs/backtrack && ~/.venvs/backtrack/bin/pip install -r pipeline/requirements.txt
+# Vocal separation
+torch==2.8.0             # pinned with torchaudio: newer torchaudio changed how audio is saved
+torchaudio==2.8.0
 demucs>=4.0
 # audio-separator[cpu]   # optional: RoFormer models, cleaner vocals → use with --engine roformer
 
 # Finding the hook
-faster-whisper>=1.1      # lyric-repetition hook finder (best)
+mlx-whisper; platform_machine == "arm64" and sys_platform == "darwin"   # Apple Silicon GPU
+faster-whisper; platform_machine != "arm64" or sys_platform != "darwin"  # everywhere else
 librosa>=0.10            # audio-only fallback
 soundfile
 numpy

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Shortcut: ./bt <command>  — runs the pipeline with the installed tools (~/.venvs/backtrack).
+exec "$HOME/.venvs/backtrack/bin/python" "$(dirname "$0")/pipeline/backtrack.py" "$@"

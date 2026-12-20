@@ -22,22 +22,25 @@ whole loop before adding any music.
 
 ## Adding the real songs
 
-```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r pipeline/requirements.txt
+The tools live in `~/.venvs/backtrack` (install: `python3 -m venv ~/.venvs/backtrack && ~/.venvs/backtrack/bin/pip install -r pipeline/requirements.txt`).
+`./bt` runs the pipeline with them.
 
-python pipeline/backtrack.py status -v     # lists every song and the exact file name it expects
-# copy your files into songs/, e.g. songs/g001-shape-of-you.mp3
-python pipeline/backtrack.py all           # separate → hooks → cut (skips work already done)
-python pipeline/backtrack.py serve         # play; fix any bad hooks at /web/curate.html
+```bash
+./bt import ~/Music/yalda            # match your files to the song list (by tags or "Artist - Title" names)
+./bt import ~/Music/yalda --add-to persian   # …and add any that aren't on the list as new songs
+./bt all                             # separate vocals → find hooks → cut clips  (~20–40 s per song)
+./bt serve                           # check/fix hooks at http://localhost:8000/web/curate.html
+./bt pack                            # → backtrack-songs.zip, send it to the phones
 ```
+
+`import` makes links, not copies, so it costs no disk space. `./bt status -v` lists what's still missing.
 
 ### What each step does
 
 | Step | Tool | Notes |
 |---|---|---|
-| **separate** | [Demucs](https://github.com/facebookresearch/demucs) `htdemucs_ft` | Runs locally, about 20–40 s per song on an M-series Mac. `--engine roformer` uses [audio-separator](https://github.com/nomadkaraoke/python-audio-separator) with a BS-RoFormer model: cleaner vocals, slower. |
-| **hooks** | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) word timestamps | The chorus is the line sung most often. It finds the most-repeated run of words and uses the loudest occurrence, cut exactly on word boundaries. Use `--whisper-model large-v3` for Persian. |
+| **separate** | [Demucs](https://github.com/facebookresearch/demucs) `htdemucs` | Runs locally on the Mac GPU, about 20–40 s per song. Stems are saved as mono FLAC (~12 MB each). `--model htdemucs_ft` is a little cleaner but ~4× slower. `--engine roformer` uses [audio-separator](https://github.com/nomadkaraoke/python-audio-separator) with a BS-RoFormer model: cleaner vocals, slower. |
+| **hooks** | Whisper `large-v3-turbo` word timestamps ([mlx-whisper](https://github.com/ml-explore/mlx-examples) on Apple Silicon, faster-whisper elsewhere) | The chorus is the line sung most often. It finds the most-repeated run of words and uses the loudest occurrence, cut exactly on word boundaries. Handles English and Persian. |
 |  | librosa fallback | Without Whisper, it looks for the most-repeated stretch of music (chroma self-similarity) where the vocals are loud, then snaps to breaths. |
 | **cut** | ffmpeg | Trims, gates leftover bleed, adds fades, normalises to −16 LUFS, and exports a mono AAC `.m4a` (plays on iPhone and everywhere else). Rewrites `web/clips/manifest.json`. |
 | **curate** | `web/curate.html` | Drag a new range on the waveform, preview it forward and reversed, then save. The clip is re-cut on the spot and locked, so later runs won't overwrite it. |
