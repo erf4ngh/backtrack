@@ -1,0 +1,9 @@
+# Vocal separation (pick one; demucs is the easy default)
+demucs>=4.0
+# audio-separator[cpu]   # optional: RoFormer models, cleaner vocals → use with --engine roformer
+
+# Finding the hook
+faster-whisper>=1.1      # lyric-repetition hook finder (best)
+librosa>=0.10            # audio-only fallback
+soundfile
+numpy

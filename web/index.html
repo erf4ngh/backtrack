@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#14111f">
+  <title>Backtrack</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="app">
+    <!-- Home: pick a pack -->
+    <section id="screen-home" class="screen active">
+      <h1 class="logo">Back<span>track</span></h1>
+      <p class="tag">Hear a vocal hook played backwards. Sing it backwards. Flip it and see how close you got.</p>
+      <div id="packs" class="packs"></div>
+      <div class="pack-load">
+        <button id="load-pack" class="load-btn">📦 Load song pack</button>
+        <input id="pack-file" type="file" accept=".zip,application/zip" hidden>
+        <div class="hint"><span id="pack-status"></span> <button id="remove-pack" class="link hidden">Remove</button></div>
+      </div>
+      <details class="settings">
+        <summary>Settings</summary>
+        <label>Listens per round
+          <select id="set-listens">
+            <option value="2">2</option><option value="3" selected>3</option>
+            <option value="5">5</option><option value="99">Unlimited</option>
+          </select>
+        </label>
+        <label><input type="checkbox" id="set-countdown" checked> 3-2-1 countdown before recording</label>
+        <button id="reset-progress" class="link">Reset played songs</button>
+      </details>
+    </section>
+
+    <!-- Round -->
+    <section id="screen-round" class="screen">
+      <header class="round-head">
+        <button id="back-home" class="icon" aria-label="Back">‹</button>
+        <div class="round-meta"><span id="pack-name"></span> · <span id="round-num"></span></div>
+        <div class="score" id="score-chip" title="Total of your best scores in this pack">★ 0</div>
+      </header>
+
+      <div class="mystery">
+        <div class="disc" id="disc"><div class="disc-inner">?</div></div>
+        <div id="song-title" class="song-title hidden"></div>
+        <div id="song-artist" class="song-artist hidden"></div>
+      </div>
+
+      <!-- Step 1 -->
+      <div class="step" id="step-listen">
+        <div class="step-label"><b>1</b> Listen to it backwards</div>
+        <canvas class="wave" id="wave-clip"></canvas>
+        <div class="row">
+          <button id="btn-listen" class="primary">▶ Play reversed</button>
+          <button id="btn-slow" class="toggle" aria-pressed="false">🐢 Slow</button>
+        </div>
+        <div class="hint" id="listens-left"></div>
+      </div>
+
+      <!-- Step 2 -->
+      <div class="step" id="step-record">
+        <div class="step-label"><b>2</b> Sing what you heard</div>
+        <canvas class="wave" id="wave-take"></canvas>
+        <div class="row">
+          <button id="btn-record" class="record">● Record</button>
+          <button id="btn-take" disabled>▶ My take</button>
+        </div>
+        <div class="hint" id="record-hint">Copy the gibberish as exactly as you can — rhythm and vowels matter most.</div>
+      </div>
+
+      <!-- Step 3 -->
+      <div class="step" id="step-flip">
+        <div class="step-label"><b>3</b> Flip it</div>
+        <div class="row">
+          <button id="btn-flip" class="primary big" disabled>⟲ Play my take flipped</button>
+        </div>
+        <div class="row">
+          <button id="btn-reveal" disabled>Reveal the song</button>
+          <button id="btn-original" class="hidden">▶ Original</button>
+        </div>
+        <div class="score-panel hidden" id="score-panel" aria-live="polite">
+          <div class="score-big"><span id="score-num">0</span><small>/100</small></div>
+          <div class="score-verdict" id="score-verdict"></div>
+          <div class="score-parts">
+            <span>Sounds <b id="score-sounds">–</b></span>
+            <span>Rhythm <b id="score-rhythm">–</b></span>
+            <span id="score-best"></span>
+          </div>
+        </div>
+      </div>
+
+      <button id="btn-next" class="next">Next song →</button>
+    </section>
+
+    <div id="countdown" class="countdown hidden"></div>
+    <div id="toast" class="toast hidden"></div>
+  </main>
+  <script src="score.js"></script>
+  <script src="pack.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

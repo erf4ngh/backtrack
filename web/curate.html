@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Backtrack · Hook curation</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  #app { max-width: 980px; }
+  .layout { display: grid; grid-template-columns: 280px 1fr; gap: 16px; }
+  .list { max-height: 80vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+  .list input { width: calc(100% - 16px); margin: 8px; padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: #17132a; color: var(--text); }
+  .item { padding: 8px 12px; border-top: 1px solid var(--line); cursor: pointer; font-size: 14px; }
+  .item:hover, .item.sel { background: #2a2340; }
+  .item small { color: var(--muted); display: block; }
+  .tagm { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--line); margin-left: 4px; }
+  .tagm.manual, .tagm.catalog { background: #1f5c3a; }
+  canvas { width: 100%; display: block; border-radius: 10px; background: #17132a; cursor: crosshair; }
+  #overview { height: 50px; margin-bottom: 8px; }
+  #zoom { height: 140px; }
+  .times { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin: 12px 0; }
+  .times input { width: 80px; padding: 6px; border-radius: 8px; border: 1px solid var(--line); background: #17132a; color: var(--text); }
+  .nudge button { padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line); background: #2a2340; color: var(--text); cursor: pointer; }
+  .muted { color: var(--muted); font-size: 13px; }
+  @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } .list { max-height: 30vh; } }
+</style>
+</head>
+<body>
+<main id="app">
+  <h1 style="margin:8px 0 4px">Hook curation</h1>
+  <p class="muted">Check the hook the pipeline picked for each song. Drag on the zoomed waveform to choose a new range, preview it, then save — the clip is re-cut instantly. Needs <code>python pipeline/backtrack.py serve</code>.</p>
+  <div class="layout">
+    <div class="list"><input id="filter" placeholder="Filter…"><div id="items"></div></div>
+    <div>
+      <h2 id="name" style="margin:0 0 8px">Pick a song</h2>
+      <canvas id="overview"></canvas>
+      <canvas id="zoom"></canvas>
+      <div class="times">
+        <label>Start <input id="start" type="number" step="0.05"></label>
+        <span class="nudge"><button data-n="start:-0.1">−</button> <button data-n="start:0.1">+</button></span>
+        <label>End <input id="end" type="number" step="0.05"></label>
+        <span class="nudge"><button data-n="end:-0.1">−</button> <button data-n="end:0.1">+</button></span>
+        <span id="len" class="muted"></span>
+      </div>
+      <div class="row">
+        <button id="p-fwd" class="primary">▶ Forward</button>
+        <button id="p-rev">◀ Reversed</button>
+        <button id="p-ctx">▶ With 3 s lead-in</button>
+        <button id="save">Save & re-cut</button>
+      </div>
+      <p id="info" class="muted"></p>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden"></div>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let ctx, songs = [], cur = null, buf = null, sel = { start: 0, end: 3.5 }, view = { a: 0, b: 16 }, src = null;
+  const audio = () => (ctx ||= new AudioContext());
+  const toast = (m) => { const t = $("toast"); t.textContent = m; t.classList.remove("hidden"); setTimeout(() => t.classList.add("hidden"), 2500); };
+
+  async function load() {
+    try { songs = await (await fetch("/api/songs")).json(); }
+    catch { $("info").textContent = "Couldn't reach /api/songs — start the server with: python pipeline/backtrack.py serve"; return; }
+    renderList();
+  }
+  function renderList() {
+    const q = $("filter").value.toLowerCase();
+    $("items").innerHTML = "";
+    for (const s of songs) {
+      if (q && !`${s.title} ${s.artist}`.toLowerCase().includes(q)) continue;
+      const d = document.createElement("div");
+      d.className = "item" + (cur && cur.id === s.id ? " sel" : "");
+      d.dir = "auto";
+      const m = s.hook?.method || "none";
+      d.innerHTML = `<span></span><span class="tagm ${m}">${m}</span><small></small>`;
+      d.children[0].textContent = s.title;
+      d.children[2].textContent = s.artist;
+      d.onclick = () => pick(s);
+      $("items").appendChild(d);
+    }
+  }
+  $("filter").oninput = renderList;
+
+  async function pick(s) {
+    stop();
+    cur = s; renderList();
+    $("name").textContent = `${s.artist} – ${s.title}`;
+    $("info").textContent = "Loading vocals…";
+    const ab = await (await fetch(s.vocals)).arrayBuffer();
+    buf = await audio().decodeAudioData(ab);
+    sel = s.hook ? { start: s.hook.start, end: s.hook.end } : { start: 30, end: 33.5 };
+    centerView();
+    $("info").textContent = s.hook?.method === "lyrics" ? `Most-repeated line, sung ${s.hook.repeats}× in the song.` :
+      s.hook?.method === "audio" ? "Picked by audio repetition (no transcript) — worth double-checking." : "";
+    sync();
+  }
+  function centerView() {
+    const mid = (sel.start + sel.end) / 2;
+    view.a = Math.max(0, mid - 8); view.b = Math.min(buf.duration, view.a + 16);
+  }
+
+  function peaks(c, a, b) {
+    const d = buf.getChannelData(0), sr = buf.sampleRate, w = c.clientWidth;
+    const i0 = Math.floor(a * sr), i1 = Math.floor(b * sr), step = Math.max(1, Math.floor((i1 - i0) / w));
+    const out = new Float32Array(w);
+    for (let x = 0; x < w; x++) { let m = 0; for (let i = i0 + x * step; i < Math.min(i0 + (x + 1) * step, d.length); i++) m = Math.max(m, Math.abs(d[i])); out[x] = m; }
+    return out;
+  }
+  function draw(c, a, b, playhead) {
+    const dpr = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+    c.width = w * dpr; c.height = h * dpr;
+    const g = c.getContext("2d"); g.scale(dpr, dpr);
+    if (!buf) return;
+    const p = peaks(c, a, b); let mx = 1e-6; p.forEach((v) => (mx = Math.max(mx, v)));
+    const X = (t) => ((t - a) / (b - a)) * w;
+    g.fillStyle = "rgba(255,92,138,.18)"; g.fillRect(X(sel.start), 0, X(sel.end) - X(sel.start), h);
+    for (let x = 0; x < w; x++) {
+      const t = a + (x / w) * (b - a), bh = Math.max(1, (p[x] / mx) * (h - 6));
+      g.fillStyle = t >= sel.start && t <= sel.end ? "#ff5c8a" : "#4a4166";
+      g.fillRect(x, (h - bh) / 2, 1, bh);
+    }
+    if (c.id === "overview") { g.strokeStyle = "#5ce1ff"; g.strokeRect(X(view.a), 1, X(view.b) - X(view.a), h - 2); }
+    else { g.fillStyle = "#a69dc4"; g.font = "11px sans-serif"; for (let t = Math.ceil(a); t < b; t++) { g.fillRect(X(t), h - 6, 1, 6); g.fillText(t + "s", X(t) + 2, h - 8); } }
+    if (playhead != null) { g.fillStyle = "#fff"; g.fillRect(X(playhead), 0, 2, h); }
+  }
+  function sync(playhead) {
+    $("start").value = sel.start.toFixed(2); $("end").value = sel.end.toFixed(2);
+    $("len").textContent = `${(sel.end - sel.start).toFixed(2)} s`;
+    draw($("overview"), 0, buf ? buf.duration : 1, playhead);
+    draw($("zoom"), view.a, view.b, playhead);
+  }
+
+  // drag to select on zoom; click on overview to move the view
+  const tAt = (c, e, a, b) => { const r = c.getBoundingClientRect(); return a + ((e.clientX - r.left) / r.width) * (b - a); };
+  let dragFrom = null;
+  $("zoom").onpointerdown = (e) => { if (!buf) return; dragFrom = tAt(e.target, e, view.a, view.b); e.target.setPointerCapture(e.pointerId); };
+  $("zoom").onpointermove = (e) => { if (dragFrom == null) return; const t = tAt(e.target, e, view.a, view.b); sel = { start: Math.min(dragFrom, t), end: Math.max(dragFrom, t) }; sync(); };
+  $("zoom").onpointerup = () => { if (sel.end - sel.start < 0.3) sel.end = sel.start + 3.5; dragFrom = null; sync(); };
+  $("overview").onclick = (e) => { if (!buf) return; const t = tAt(e.target, e, 0, buf.duration); view.a = Math.max(0, t - 8); view.b = Math.min(buf.duration, view.a + 16); sync(); };
+  $("start").onchange = () => { sel.start = +$("start").value; sync(); };
+  $("end").onchange = () => { sel.end = +$("end").value; sync(); };
+  document.querySelectorAll("[data-n]").forEach((b) => (b.onclick = () => { const [k, d] = b.dataset.n.split(":"); sel[k] = Math.max(0, +(sel[k] + +d).toFixed(2)); sync(); }));
+
+  function stop() { if (src) { try { src.stop(); } catch {} src = null; } }
+  function playRange(a, b, reversed = false) {
+    if (!buf) return; stop();
+    const sr = buf.sampleRate, i0 = Math.floor(a * sr), len = Math.floor((b - a) * sr);
+    const seg = audio().createBuffer(1, len, sr), d = seg.getChannelData(0), s = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = s[reversed ? i0 + len - 1 - i : i0 + i] || 0;
+    src = audio().createBufferSource(); src.buffer = seg; src.connect(audio().destination);
+    const t0 = audio().currentTime, me = src; src.start();
+    const tick = () => { if (src !== me) return sync(); const el = audio().currentTime - t0; if (el > b - a) return sync(); sync(reversed ? b - el : a + el); requestAnimationFrame(tick); };
+    tick();
+  }
+  $("p-fwd").onclick = () => playRange(sel.start, sel.end);
+  $("p-rev").onclick = () => playRange(sel.start, sel.end, true);
+  $("p-ctx").onclick = () => playRange(Math.max(0, sel.start - 3), sel.end);
+  $("save").onclick = async () => {
+    if (!cur) return;
+    const r = await fetch(`/api/hooks/${cur.id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(sel) });
+    const j = await r.json();
+    if (!r.ok) return toast(j.error || "Save failed");
+    cur.hook = j.hook; renderList(); toast("Saved — clip re-cut");
+  };
+  addEventListener("resize", () => buf && sync());
+  addEventListener("keydown", (e) => { if (e.code === "Space" && e.target.tagName !== "INPUT") { e.preventDefault(); playRange(sel.start, sel.end); } });
+  load();
+})();
+</script>
+</body>
+</html>

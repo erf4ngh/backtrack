@@ -1,0 +1,58 @@
+{
+  "packs": [
+    {
+      "id": "demo",
+      "name": "Warm-up (demo phrases)",
+      "lang": "en",
+      "songs": [
+        {
+          "id": "d001",
+          "title": "Hello there, how are you today?",
+          "artist": "Backtrack voice",
+          "file": "demo/d001.m4a",
+          "duration": 2.0
+        },
+        {
+          "id": "d002",
+          "title": "Backwards singing is harder than it looks",
+          "artist": "Backtrack voice",
+          "file": "demo/d002.m4a",
+          "duration": 2.23
+        },
+        {
+          "id": "d003",
+          "title": "Pizza for breakfast every single day",
+          "artist": "Backtrack voice",
+          "file": "demo/d003.m4a",
+          "duration": 2.4
+        },
+        {
+          "id": "d004",
+          "title": "I left my keys inside the car again",
+          "artist": "Backtrack voice",
+          "file": "demo/d004.m4a",
+          "duration": 2.28
+        },
+        {
+          "id": "d005",
+          "title": "Never trust a cat with a secret",
+          "artist": "Backtrack voice",
+          "file": "demo/d005.m4a",
+          "duration": 1.97
+        }
+      ]
+    },
+    {
+      "id": "global",
+      "name": "Global Hits",
+      "lang": "en",
+      "songs": []
+    },
+    {
+      "id": "persian",
+      "name": "Persian Hits · ترانه‌های ایرانی",
+      "lang": "fa",
+      "songs": []
+    }
+  ]
+}

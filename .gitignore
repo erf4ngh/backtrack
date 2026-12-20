@@ -1,0 +1,20 @@
+# Song audio stays on your machine — never committed (copyright)
+songs/
+work/
+web/clips/global/
+web/clips/persian/
+*.mp3
+*.m4a
+*.wav
+*.flac
+!web/clips/demo/*.m4a
+
+# Python / tooling
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+.claude/
+
+# Song packs (contain the clips)
+*.zip
